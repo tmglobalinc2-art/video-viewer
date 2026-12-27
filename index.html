@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#111111">
+<title>Video Viewer</title>
+<style>
+  :root { --blue:#1a73e8; --ok:#81c995; --bad:#f28b82; --muted:#aaa; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:#111; color:#eee; font-family:system-ui, -apple-system, "Segoe UI", sans-serif; font-size:16px; }
+  header { display:flex; align-items:center; gap:10px; padding:12px 14px; border-bottom:1px solid #2a2a2a; flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0; flex:1; } header .who { color:var(--muted); font-size:14px; }
+  a, .link { color:#8ab4f8; background:none; border:0; font:inherit; padding:0; cursor:pointer; text-decoration:none; }
+  main { max-width:1000px; margin:0 auto; padding:12px; }
+  button.big { background:var(--blue); color:#fff; border:0; border-radius:8px; padding:14px 20px; font-size:17px; font-weight:600; cursor:pointer; }
+  #checks { background:#1b1b1b; border:1px solid #2d2d2d; border-radius:8px; padding:10px 14px; margin:0 0 14px; font-size:14px; }
+  #checks b { display:block; margin-bottom:4px; }
+  #checks div { margin:3px 0; } .ok { color:var(--ok); } .bad { color:var(--bad); } .wait { color:var(--muted); }
+  #search { width:100%; padding:12px; font-size:16px; border-radius:8px; border:1px solid #444; background:#1b1b1b; color:#eee; margin-bottom:10px; }
+  .vid { display:block; width:100%; text-align:left; background:#1b1b1b; border:1px solid #2d2d2d; border-radius:8px; color:#eee;
+         padding:12px; margin:0 0 8px; font-size:15px; cursor:pointer; }
+  .vid small { display:block; color:var(--muted); margin-top:4px; font-size:13px; }
+  .vid small .st { color:var(--ok); }
+  video { width:100%; background:#000; display:block; border-radius:6px; }
+  #ptitle { font-size:17px; margin:8px 0; }
+  #resume { background:#1e2a3a; border:1px solid #33507a; border-radius:8px; padding:12px; margin:8px 0; display:flex; flex-wrap:wrap; gap:10px; }
+  #resume[hidden] { display:none; }
+  #resume button { padding:10px 14px; font-size:15px; border-radius:8px; border:0; cursor:pointer; }
+  #resumeGo { background:var(--blue); color:#fff; font-weight:600; } #resumeNo { background:#333; color:#eee; }
+  .bar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:10px 0; font-size:14px; }
+  .bar button { background:#2a2a2a; color:#eee; border:1px solid #444; border-radius:6px; padding:8px 10px; font-size:14px; cursor:pointer; }
+  .bar button.on { background:var(--blue); border-color:var(--blue); }
+  #banner { background:#3a2a10; border:1px solid #7a5a20; border-radius:8px; padding:10px 14px; margin:0 0 12px; }
+  #banner[hidden], [hidden] { display:none !important; }
+  .muted { color:var(--muted); font-size:14px; }
+</style>
+<script src="config.js"></script>
+</head>
+<body>
+<header>
+  <h1>Video Viewer <span class="muted">· phone test</span></h1>
+  <span class="who" id="who"></span> <button class="link" id="signOut" hidden>Sign out</button>
+</header>
+<main>
+  <div id="banner" hidden></div>
+
+  <section id="signin">
+    <p>Sign in with the Google account that can see the recordings on Google Drive.</p>
+    <button class="big" id="signInBtn">Sign in with Google</button>
+    <p class="muted" id="signMsg"></p>
+  </section>
+
+  <div id="checks" hidden><b>Test checks</b>
+    <div id="c-sign" class="wait">… Sign in</div>
+    <div id="c-sw" class="wait">… Video helper</div>
+    <div id="c-list" class="wait">… Find videos on Google Drive</div>
+    <div id="c-hist" class="wait">… Watch history on Google Drive</div>
+    <div id="c-play" class="wait">… Play a video (tap one below)</div>
+    <div id="c-seek" class="wait">… Jump ahead in it</div>
+    <div id="c-save" class="wait">… Save where you stopped</div>
+  </div>
+
+  <section id="listBox" hidden>
+    <input id="search" type="search" placeholder="Search your Drive's videos…" aria-label="Search videos">
+    <div id="list"></div>
+  </section>
+
+  <section id="player" hidden>
+    <button class="link" id="back">← All videos</button>
+    <div id="ptitle"></div>
+    <div id="resume" hidden><button id="resumeGo"></button><button id="resumeNo">Start from the beginning</button></div>
+    <video id="v" controls playsinline preload="metadata"></video>
+    <div class="bar">Speed: <span id="speeds"></span><span style="flex:1"></span>
+      <span id="state" class="muted"></span><button id="markBtn"></button></div>
+  </section>
+</main>
+
+<script>
+const C = window.VIEWER || {};
+const API = C.API || "https://www.googleapis.com";
+const SCOPES = "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file";
+const HISTORY_NAME = "Video Viewer watch history.json";
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const clock = s => { s = Math.floor(s || 0); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60;
+                     return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0"); };
+const check = (id, ok, text) => { const e = $(id); e.className = ok === null ? "wait" : ok ? "ok" : "bad";
+                                  e.textContent = (ok === null ? "… " : ok ? "✓ " : "✗ ") + text; };
+
+// ---- Google sign-in ----
+let token = null, tokenUntil = 0, tokenClient = null, waiting = null;
+function loadGoogle() {
+  if (window.google && google.accounts) return Promise.resolve();
+  return new Promise((res, rej) => {
+    const s = document.createElement("script");
+    s.src = "https://accounts.google.com/gsi/client"; s.onload = res; s.onerror = () => rej(new Error("Couldn't reach Google sign-in"));
+    document.head.appendChild(s);
+  });
+}
+async function signIn(prompt) {
+  await loadGoogle();
+  if (!tokenClient) tokenClient = google.accounts.oauth2.initTokenClient({
+    client_id: C.CLIENT_ID, scope: SCOPES,
+    callback: r => { if (r.error) waiting.rej(new Error(r.error_description || r.error));
+                     else { token = r.access_token; tokenUntil = Date.now() + (r.expires_in - 120) * 1000; waiting.res(); } },
+    error_callback: e => waiting.rej(new Error(e.type === "popup_closed" ? "The sign-in window was closed" : (e.message || e.type))),
+  });
+  await new Promise((res, rej) => { waiting = {res, rej};
+    tokenClient.requestAccessToken({prompt, login_hint: localStorage.getItem("viewer.email") || undefined}); });
+  sendToken();
+}
+const fresh = () => token && Date.now() < tokenUntil;
+function signInRanOut() {
+  $("banner").innerHTML = `Your Google sign-in ran out (it lasts an hour). <button class="link" id="again">Tap here to continue</button>`;
+  $("banner").hidden = false;
+  $("again").onclick = async () => { try { await signIn(""); $("banner").hidden = true; } catch (e) { alert(e.message); } };
+}
+
+async function api(path, opts = {}) {
+  if (!fresh()) { signInRanOut(); throw new Error("Sign in again"); }
+  const r = await fetch(API + path, {...opts, headers: {Authorization: "Bearer " + token, ...(opts.headers || {})}});
+  if (r.status === 401) { tokenUntil = 0; signInRanOut(); throw new Error("Sign in again"); }
+  if (!r.ok) throw new Error(`Google Drive said ${r.status}: ` + (await r.text()).slice(0, 200));
+  return r.headers.get("content-type")?.includes("json") ? r.json() : r.text();
+}
+
+// ---- the video helper (service worker) ----
+function sendToken() {
+  const sw = navigator.serviceWorker && navigator.serviceWorker.controller;
+  if (sw && token) sw.postMessage({type: "token", token, api: API});
+}
+async function startHelper() {
+  if (!("serviceWorker" in navigator)) throw new Error("This browser can't run the video helper");
+  navigator.serviceWorker.addEventListener("message", e => {
+    if (e.data && e.data.type === "need-token") {
+      if (fresh()) e.ports[0].postMessage({token, api: API});
+      else { e.ports[0].postMessage(null); signInRanOut(); }
+    }
+  });
+  await navigator.serviceWorker.register("sw.js");
+  await navigator.serviceWorker.ready;
+  if (!navigator.serviceWorker.controller)
+    await new Promise((res, rej) => { navigator.serviceWorker.addEventListener("controllerchange", res, {once: true});
+                                      setTimeout(() => rej(new Error("not ready: reload the page")), 6000); });
+  sendToken();
+}
+
+// ---- watch history: one file in the person's own Google Drive ----
+let hist = {videos: {}}, histId = null, histBusy = false, histAgain = false;
+async function loadHistory() {
+  const q = encodeURIComponent("appProperties has { key='videoViewer' and value='history' } and trashed=false and 'me' in owners");
+  const found = await api(`/drive/v3/files?q=${q}&fields=files(id)&spaces=drive`);
+  if (found.files && found.files.length) {
+    histId = found.files[0].id;
+    const text = await api(`/drive/v3/files/${histId}?alt=media`);
+    hist = typeof text === "string" ? JSON.parse(text || "{}") : text;
+    hist.videos = hist.videos || {};
+  }
+}
+function historyBody() { return JSON.stringify({...hist, saved: new Date().toISOString()}); }
+async function saveHistory(leaving) {
+  if (histBusy) { histAgain = true; return; }
+  histBusy = true;
+  try {
+    if (!histId) {
+      const b = "viewer" + Math.random().toString(36).slice(2);
+      const meta = {name: HISTORY_NAME, mimeType: "application/json", appProperties: {videoViewer: "history"}};
+      const body = `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n` +
+                   `--${b}\r\nContent-Type: application/json\r\n\r\n${historyBody()}\r\n--${b}--`;
+      histId = (await api(`/upload/drive/v3/files?uploadType=multipart&fields=id`,
+                          {method: "POST", body, headers: {"Content-Type": `multipart/related; boundary=${b}`}})).id;
+    } else {
+      await api(`/upload/drive/v3/files/${histId}?uploadType=media&fields=id`,
+                {method: "PATCH", body: historyBody(), keepalive: !!leaving, headers: {"Content-Type": "application/json"}});
+    }
+    return true;
+  } finally {
+    histBusy = false;
+    if (histAgain) { histAgain = false; saveHistory(); }
+  }
+}
+
+// ---- the list of videos ----
+let files = [];
+const mine = id => hist.videos[id] || {};
+function listHtml() {
+  const q = $("search").value.trim().toLowerCase();
+  const shown = files.filter(f => !q || f.name.toLowerCase().includes(q));
+  $("list").innerHTML = shown.map(f => {
+    const h = mine(f.id), m = f.videoMediaMetadata || {};
+    const st = h.watched ? `<span class="st">✓ Watched ${esc((h.last || "").slice(0, 10))}</span>` :
+               h.position > 5 ? `<span class="st">Stopped at ${clock(h.position)}</span>` : "";
+    return `<button class="vid" data-id="${esc(f.id)}">${esc(f.name)}<small>` +
+           [m.durationMillis ? clock(m.durationMillis / 1000) : "", m.height ? m.height + "p" : "",
+            f.size ? (f.size / 1e9).toFixed(2) + " GB" : "", st].filter(Boolean).join(" · ") + `</small></button>`;
+  }).join("") || `<p class="muted">No videos found.</p>`;
+}
+async function loadList(term) {
+  let q = "mimeType contains 'video/' and trashed=false";
+  if (term) q += ` and name contains '${term.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+  const r = await api(`/drive/v3/files?q=${encodeURIComponent(q)}&orderBy=modifiedTime desc&pageSize=100` +
+                      `&includeItemsFromAllDrives=true&supportsAllDrives=true` +
+                      `&fields=${encodeURIComponent("files(id,name,size,mimeType,modifiedTime,videoMediaMetadata(width,height,durationMillis))")}`);
+  files = r.files || [];
+  listHtml();
+  return files.length;
+}
+let searchTimer;
+$("search").addEventListener("input", () => { listHtml(); clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => loadList($("search").value.trim()).catch(() => {}), 600); });
+$("list").addEventListener("click", e => { const b = e.target.closest(".vid"); if (b) openVideo(b.dataset.id); });
+
+// ---- the player ----
+const v = $("v");
+let cur = null, lastSaved = -1, seekStart = null;
+function stateText() {
+  const h = mine(cur.id);
+  $("state").textContent = h.watched ? `✓ Watched ${(h.last || "").slice(0, 10)}` : "Not watched yet";
+  $("markBtn").textContent = h.watched ? "Mark as not watched" : "Mark as watched";
+}
+function openVideo(id) {
+  cur = files.find(f => f.id === id);
+  $("listBox").hidden = true; $("player").hidden = false;
+  $("ptitle").textContent = cur.name;
+  history.pushState({video: id}, "", "#" + id);
+  const h = mine(id);
+  $("resume").hidden = !(h.position > 5 && !h.watched);
+  $("resumeGo").textContent = "Continue from " + clock(h.position);
+  check("c-play", null, "Play a video: loading…"); check("c-seek", null, "Jump ahead in it (drag the bar)");
+  check("c-save", null, "Save where you stopped (watch for a few seconds, or pause)");
+  lastSaved = -1; seekStart = null;
+  v.src = "drive-video/" + encodeURIComponent(id);
+  v.playbackRate = parseFloat(localStorage.getItem("viewer.speed") || "1");
+  stateText();
+}
+function closeVideo() {
+  if (cur) savePosition(false);
+  v.pause(); v.removeAttribute("src"); v.load(); cur = null;
+  $("player").hidden = true; $("listBox").hidden = false; listHtml();
+}
+$("back").onclick = () => history.back();
+addEventListener("popstate", () => { if (cur) closeVideo(); });
+$("resumeGo").onclick = () => { v.currentTime = mine(cur.id).position; $("resume").hidden = true; v.play(); };
+$("resumeNo").onclick = () => { v.currentTime = 0; $("resume").hidden = true; v.play(); };
+$("speeds").innerHTML = [1, 1.25, 1.5, 1.75, 2].map(s => `<button data-s="${s}">${s}×</button>`).join(" ");
+const showSpeed = () => document.querySelectorAll("#speeds button").forEach(b => b.classList.toggle("on", +b.dataset.s === v.playbackRate));
+$("speeds").onclick = e => { const s = e.target.dataset.s; if (!s) return; v.playbackRate = +s; localStorage.setItem("viewer.speed", s); showSpeed(); };
+v.addEventListener("ratechange", showSpeed);
+$("markBtn").onclick = async () => {
+  const h = hist.videos[cur.id] = {...mine(cur.id)};
+  h.watched = !h.watched; h.last = new Date().toISOString();
+  if (h.watched) h.position = 0;
+  stateText();
+  try { await saveHistory(); } catch (e) { alert(e.message); }
+};
+
+v.addEventListener("loadedmetadata", () => {
+  check("c-play", true, `This device plays it: ${v.videoWidth}×${v.videoHeight}, ${clock(v.duration)}`);
+  showSpeed();
+});
+v.addEventListener("error", () => {
+  const code = v.error ? v.error.code : 0;
+  check("c-play", false, code === 4 ? "This device can't play this file's format (or Drive refused it)"
+                                    : `The video stopped loading (error ${code})`);
+});
+v.addEventListener("seeking", () => { if (v.currentTime > 1) seekStart = v.currentTime; });
+v.addEventListener("seeked", () => {
+  if (seekStart === null) return;
+  const at = v.currentTime;
+  const ok = () => check("c-seek", true, `Jumping ahead works (to ${clock(at)})`);
+  if (v.readyState >= 3) ok(); else v.addEventListener("canplay", ok, {once: true});
+});
+
+async function savePosition(leaving) {
+  if (!cur || !v.duration || !isFinite(v.duration)) return;
+  const pos = v.currentTime, dur = v.duration;
+  const h = hist.videos[cur.id] = {...mine(cur.id), name: cur.name, duration: Math.round(dur), last: new Date().toISOString()};
+  if (v.ended || pos >= dur * 0.9) { if (!h.watched) h.watched = true; h.position = 0; }
+  else h.position = Math.round(pos);
+  lastSaved = pos;
+  stateText();
+  try { if (await saveHistory(leaving)) check("c-save", true, `Saved where you stopped (${clock(pos)}) to your Google Drive`); }
+  catch (e) { check("c-save", false, "Couldn't save: " + e.message); }
+}
+v.addEventListener("timeupdate", () => { if (!v.paused && Math.abs(v.currentTime - lastSaved) >= 10) savePosition(); });
+v.addEventListener("pause", () => savePosition());
+v.addEventListener("ended", () => savePosition());
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden" && cur) savePosition(true); });
+
+// ---- start ----
+async function afterSignIn() {
+  $("signin").hidden = true; $("checks").hidden = false; $("signOut").hidden = false;
+  try {
+    const me = await api("/drive/v3/about?fields=user(displayName,emailAddress)");
+    localStorage.setItem("viewer.email", me.user.emailAddress);
+    $("who").textContent = me.user.displayName || me.user.emailAddress;
+    check("c-sign", true, "Signed in as " + (me.user.displayName || me.user.emailAddress));
+  } catch (e) { check("c-sign", false, "Sign in: " + e.message); return; }
+  try { await startHelper(); check("c-sw", true, "Video helper ready"); }
+  catch (e) { check("c-sw", false, "Video helper: " + e.message); }
+  try { await loadHistory(); check("c-hist", true, histId ? `Watch history read (${Object.keys(hist.videos).length} videos)`
+                                                          : "No watch history yet: it's made when you first watch"); }
+  catch (e) { check("c-hist", false, "Watch history: " + e.message); }
+  try { const n = await loadList(); check("c-list", n > 0, n ? `Found ${n} video files on Google Drive (newest first)` : "No video files found on Google Drive"); }
+  catch (e) { check("c-list", false, "Find videos: " + e.message); }
+  $("listBox").hidden = false;
+}
+$("signInBtn").onclick = async () => {
+  $("signMsg").textContent = "";
+  try { await signIn(localStorage.getItem("viewer.email") ? "" : "consent"); await afterSignIn(); }
+  catch (e) { $("signMsg").textContent = e.message; }
+};
+$("signOut").onclick = () => {
+  if (token && window.google) google.accounts.oauth2.revoke(token, () => {});
+  token = null; localStorage.removeItem("viewer.email"); location.replace(location.pathname);
+};
+if (!C.CLIENT_ID || C.CLIENT_ID.startsWith("PASTE")) {
+  $("signInBtn").disabled = true;
+  $("signMsg").textContent = "Not set up yet: the Google client ID goes in config.js (see SETUP.md).";
+}
+</script>
+</body>
+</html>
