@@ -21,6 +21,7 @@
   details.grp > summary { padding:12px; cursor:pointer; display:flex; flex-wrap:wrap; gap:4px 10px; align-items:baseline; font-weight:600; }
   details.grp > summary small { color:var(--muted); font-weight:400; font-size:13px; }
   details.grp > summary small .st { color:var(--ok); }
+  .new { background:#1a73e8; color:#fff; font-size:11px; font-weight:700; border-radius:4px; padding:1px 5px; vertical-align:2px; }
   details.grp .vid { margin:0 8px 8px; width:calc(100% - 16px); }
   #search { width:100%; padding:12px; font-size:16px; border-radius:8px; border:1px solid #444; background:#1b1b1b; color:#eee; margin-bottom:10px; }
   .vid { display:block; width:100%; text-align:left; background:#1b1b1b; border:1px solid #2d2d2d; border-radius:8px; color:#eee;
@@ -44,7 +45,7 @@
 </head>
 <body>
 <header>
-  <h1>Video Viewer <span class="muted">· test 2</span></h1>
+  <h1>Video Viewer <span class="muted">· test 3</span></h1>
   <span class="who" id="who"></span> <button class="link" id="signOut" hidden>Sign out / switch account</button>
 </header>
 <main>
@@ -224,9 +225,12 @@ async function findRoot() {
   localStorage.setItem("viewer.folder", pick);
   return found.find(f => f.id === pick);
 }
+const LIST_FILE = /^Video Viewer list.*\.json$/i;
+let listed = null;   // what the verified lists say: {sites, missing}; null = no list yet
 async function loadList() {
   root = await findRoot();
   files = [];
+  const listFiles = [];
   // walk the folder (a few levels deep), all folders of a level at once
   let level = [{id: root.id, path: []}];
   for (let depth = 0; depth < 4 && level.length; depth++) {
@@ -235,21 +239,41 @@ async function loadList() {
     lists.forEach((items, i) => items.forEach(it => {
       const path = level[i].path;
       if (it.mimeType === FOLDER) { if (!HIDE_FOLDERS.test(it.name)) next.push({id: it.id, path: [...path, it.name]}); }
+      else if (depth === 0 && LIST_FILE.test(it.name)) listFiles.push(it);
       else if ((it.mimeType || "").startsWith("video/") && !HIDE_FILES.test(it.name))
         files.push({...it, path, key: [...path, it.name].join("/"), group: path.join(" · ") || "Recordings"});
     }));
     level = next;
   }
-  files.sort((a, b) => a.group.localeCompare(b.group) || a.name.localeCompare(b.name, undefined, {numeric: true}));
+  if (listFiles.length) useLists(await Promise.all(listFiles.map(l => api(`/drive/v3/files/${l.id}?alt=media&supportsAllDrives=true`))));
+  else files.sort((a, b) => a.group.localeCompare(b.group) || a.name.localeCompare(b.name, undefined, {numeric: true}));
   listHtml();
   return files.length;
+}
+// Video Manager's lists: only verified recordings, with their titles, in the website's order
+function useLists(lists) {
+  lists = lists.map(l => typeof l === "string" ? JSON.parse(l) : l).sort((a, b) => a.site.localeCompare(b.site));
+  const byPath = new Map(files.map(f => [f.key, f]));
+  const many = lists.length > 1, out = [];
+  let missing = 0;
+  for (const l of lists)
+    for (const col of [...l.collections].sort((a, b) => a.order - b.order))
+      for (const x of col.videos) {
+        const f = byPath.get(x.file);
+        if (!f) { missing++; continue; }  // not on Google Drive yet (still uploading), or moved
+        out.push({...f, group: (many ? l.site + " · " : "") + col.title,
+                  title: (x.number ? x.number + ". " : "") + x.title, seconds: x.seconds, verified: x.verified});
+      }
+  files = out;
+  listed = {sites: lists.length, missing};
 }
 function vidHtml(f) {
   const h = mine(f), m = f.videoMediaMetadata || {};
   const st = h.watched ? `<span class="st">✓ Watched ${esc((h.last || "").slice(0, 10))}</span>` :
              h.position > 5 ? `<span class="st">Stopped at ${clock(h.position)}</span>` : "";
-  return `<button class="vid" data-id="${esc(f.id)}">${esc(title(f.name))}<small>` +
-         [m.durationMillis ? clock(m.durationMillis / 1000) : "", m.height ? m.height + "p" : "", st].filter(Boolean).join(" · ") +
+  const isNew = f.verified && !h.watched && !(h.position > 5) && Date.now() - new Date(f.verified) < 14 * 864e5;
+  return `<button class="vid" data-id="${esc(f.id)}">${isNew ? `<span class="new">NEW</span> ` : ""}${esc(f.title || title(f.name))}<small>` +
+         [f.seconds ? clock(f.seconds) : m.durationMillis ? clock(m.durationMillis / 1000) : "", m.height ? m.height + "p" : "", st].filter(Boolean).join(" · ") +
          `</small></button>`;
 }
 function listHtml() {
@@ -267,11 +291,13 @@ function listHtml() {
 }
 $("search").addEventListener("input", listHtml);
 $("list").addEventListener("click", e => { const b = e.target.closest(".vid[data-id]"); if (b) openVideo(b.dataset.id); });
-$("list").addEventListener("toggle", e => {
-  const d = e.target; if (!d.dataset || d.dataset.g === undefined || $("search").value) return;
-  d.open ? openGroups.add(d.dataset.g) : openGroups.delete(d.dataset.g);
+// Remember which collections the person opened (at the tap: the browser's own "opened" news can come after a redraw)
+$("list").addEventListener("click", e => {
+  const sum = e.target.closest("details.grp > summary"); if (!sum) return;
+  const d = sum.parentElement, opening = !d.open;
+  opening ? openGroups.add(d.dataset.g) : openGroups.delete(d.dataset.g);
   localStorage.setItem("viewer.open", JSON.stringify([...openGroups]));
-}, true);
+});
 
 // ---- the player ----
 const v = $("v");
@@ -284,7 +310,7 @@ function stateText() {
 function openVideo(id) {
   cur = files.find(f => f.id === id);
   $("listBox").hidden = true; $("player").hidden = false;
-  $("ptitle").textContent = title(cur.name);
+  $("ptitle").textContent = cur.title || title(cur.name);
   $("psub").textContent = cur.group;
   history.pushState({video: id}, "", "#" + id);
   const h = mine(cur);
@@ -368,7 +394,10 @@ async function afterSignIn() {
   try {
     const n = await loadList(), groups = new Set(files.map(f => f.group)).size;
     const owner = (root.owners || [{}])[0];
-    check("c-list", n > 0, `Recordings folder of ${owner.emailAddress || owner.displayName || "?"}: ${n} videos in ${groups} collection${groups === 1 ? "" : "s"}`);
+    const who = owner.emailAddress || owner.displayName || "?";
+    if (listed) check("c-list", n > 0, `Recordings folder of ${who}: ${n} verified videos in ${groups} collection${groups === 1 ? "" : "s"}` +
+                      (listed.missing ? ` (${listed.missing} more verified, not on Google Drive yet)` : ""));
+    else check("c-list", n > 0, `Recordings folder of ${who}: no verified list yet, so showing every recording (${n} videos in ${groups} collections)`);
   } catch (e) { check("c-list", false, "Find the Recordings folder: " + e.message); }
   $("listBox").hidden = false;
 }
