@@ -51,6 +51,21 @@ What this test shows: whether your phone plays the recordings straight from Driv
 quick enough, and whether the history follows you between devices. The real viewer (your collections, titles,
 verified videos only, the second person's access) comes after.
 
+## 4. Sharing the recordings (each person uses their own Google account)
+
+The recordings stay in the Google Drive of the account that records them. Each viewer signs in with their own
+Google account, so each has their own watch history (in their own Drive), on any device.
+
+1. On the computer, in Google Drive (drive.google.com, signed in as the recording account), find
+   **My Drive → Video Manager → Recordings**.
+2. Right-click **Recordings → Share → Share**. Add the viewer's Gmail address, set them to **Viewer**, untick
+   **Notify people** if you like, **Send**. Leave **General access** on **Restricted**, never "Anyone with the link".
+3. In Google Cloud (**Google Auth Platform → Audience → Test users**) add that Gmail address too.
+4. The viewer opens the page, **Sign in with Google**, chooses their own account. The page finds the shared
+   folder named "Recordings" by itself.
+
+To stop someone's access: remove them from the Recordings folder's sharing.
+
 ## Sign out / remove access
 
 **Sign out** on the page. To take the page's access away completely: **myaccount.google.com → Security →

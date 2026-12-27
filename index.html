@@ -17,6 +17,11 @@
   #checks { background:#1b1b1b; border:1px solid #2d2d2d; border-radius:8px; padding:10px 14px; margin:0 0 14px; font-size:14px; }
   #checks b { display:block; margin-bottom:4px; }
   #checks div { margin:3px 0; } .ok { color:var(--ok); } .bad { color:var(--bad); } .wait { color:var(--muted); }
+  details.grp { border:1px solid #2d2d2d; border-radius:8px; margin:0 0 10px; background:#161616; }
+  details.grp > summary { padding:12px; cursor:pointer; display:flex; flex-wrap:wrap; gap:4px 10px; align-items:baseline; font-weight:600; }
+  details.grp > summary small { color:var(--muted); font-weight:400; font-size:13px; }
+  details.grp > summary small .st { color:var(--ok); }
+  details.grp .vid { margin:0 8px 8px; width:calc(100% - 16px); }
   #search { width:100%; padding:12px; font-size:16px; border-radius:8px; border:1px solid #444; background:#1b1b1b; color:#eee; margin-bottom:10px; }
   .vid { display:block; width:100%; text-align:left; background:#1b1b1b; border:1px solid #2d2d2d; border-radius:8px; color:#eee;
          padding:12px; margin:0 0 8px; font-size:15px; cursor:pointer; }
@@ -39,14 +44,14 @@
 </head>
 <body>
 <header>
-  <h1>Video Viewer <span class="muted">· phone test</span></h1>
+  <h1>Video Viewer <span class="muted">· test 2</span></h1>
   <span class="who" id="who"></span> <button class="link" id="signOut" hidden>Sign out / switch account</button>
 </header>
 <main>
   <div id="banner" hidden></div>
 
   <section id="signin">
-    <p>Sign in with the Google account that can see the recordings on Google Drive.</p>
+    <p>Sign in with your own Google account. The Recordings folder must be shared with it.</p>
     <button class="big" id="signInBtn">Sign in with Google</button>
     <p class="muted" id="signMsg"></p>
   </section>
@@ -54,7 +59,7 @@
   <div id="checks" hidden><b>Test checks</b>
     <div id="c-sign" class="wait">… Sign in</div>
     <div id="c-sw" class="wait">… Video helper</div>
-    <div id="c-list" class="wait">… Find videos on Google Drive</div>
+    <div id="c-list" class="wait">… Find the shared Recordings folder</div>
     <div id="c-hist" class="wait">… Watch history on Google Drive</div>
     <div id="c-play" class="wait">… Play a video (tap one below)</div>
     <div id="c-seek" class="wait">… Jump ahead in it</div>
@@ -62,13 +67,13 @@
   </div>
 
   <section id="listBox" hidden>
-    <input id="search" type="search" placeholder="Search your Drive's videos…" aria-label="Search videos">
+    <input id="search" type="search" placeholder="Search titles and collections…" aria-label="Search videos">
     <div id="list"></div>
   </section>
 
   <section id="player" hidden>
     <button class="link" id="back">← All videos</button>
-    <div id="ptitle"></div>
+    <div id="ptitle"></div><div class="muted" id="psub"></div>
     <div id="resume" hidden><button id="resumeGo"></button><button id="resumeNo">Start from the beginning</button></div>
     <video id="v" controls playsinline preload="metadata"></video>
     <div class="bar">Speed: <span id="speeds"></span><span style="flex:1"></span>
@@ -181,50 +186,108 @@ async function saveHistory(leaving) {
   }
 }
 
-// ---- the list of videos ----
-let files = [];
-const mine = id => hist.videos[id] || {};
-function listHtml() {
-  const q = $("search").value.trim().toLowerCase();
-  const shown = files.filter(f => !q || f.name.toLowerCase().includes(q));
-  $("list").innerHTML = shown.map(f => {
-    const h = mine(f.id), m = f.videoMediaMetadata || {};
-    const st = h.watched ? `<span class="st">✓ Watched ${esc((h.last || "").slice(0, 10))}</span>` :
-               h.position > 5 ? `<span class="st">Stopped at ${clock(h.position)}</span>` : "";
-    return `<button class="vid" data-id="${esc(f.id)}">${esc(f.name)}<small>` +
-           [m.durationMillis ? clock(m.durationMillis / 1000) : "", m.height ? m.height + "p" : "",
-            f.size ? (f.size / 1e9).toFixed(2) + " GB" : "", st].filter(Boolean).join(" · ") + `</small></button>`;
-  }).join("") || `<p class="muted">No videos found.</p>`;
+// ---- the shared Recordings folder: website folders → collection folders → "NN - Title.mp4" ----
+const FOLDER = "application/vnd.google-apps.folder";
+const HIDE_FOLDERS = /^(Replaced recordings)$/i;
+const HIDE_FILES = /\(smaller test \d+p\)|\(incomplete\)|\.small-copy\.|^\.shrinking-/i;
+let files = [], root = null, openGroups = new Set(JSON.parse(localStorage.getItem("viewer.open") || "[]"));
+const mine = f => hist.videos[f.key] || {};
+const title = name => name.replace(/\.(mp4|webm|mkv|mov)$/i, "");
+
+async function children(id) {
+  let out = [], page = "";
+  do {
+    const q = encodeURIComponent(`'${id}' in parents and trashed=false`);
+    const r = await api(`/drive/v3/files?q=${q}&pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true` +
+      (page ? `&pageToken=${page}` : "") + `&fields=${encodeURIComponent("nextPageToken,files(id,name,mimeType,size,videoMediaMetadata(width,height,durationMillis))")}`);
+    out = out.concat(r.files || []); page = r.nextPageToken;
+  } while (page);
+  return out;
 }
-async function loadList(term) {
-  let q = "mimeType contains 'video/' and trashed=false";
-  if (term) q += ` and name contains '${term.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
-  const r = await api(`/drive/v3/files?q=${encodeURIComponent(q)}&orderBy=modifiedTime desc&pageSize=100` +
-                      `&includeItemsFromAllDrives=true&supportsAllDrives=true` +
-                      `&fields=${encodeURIComponent("files(id,name,size,mimeType,modifiedTime,videoMediaMetadata(width,height,durationMillis))")}`);
-  files = r.files || [];
+// Which folder: the one set in config.js, else the one chosen before on this device, else find "Recordings"
+async function findRoot() {
+  const fields = "fields=id,name,owners(displayName,emailAddress)&supportsAllDrives=true";
+  const id = C.FOLDER_ID || localStorage.getItem("viewer.folder");
+  if (id) return api(`/drive/v3/files/${id}?${fields}`);
+  const q = encodeURIComponent(`name='Recordings' and mimeType='${FOLDER}' and trashed=false`);
+  const r = await api(`/drive/v3/files?q=${q}&supportsAllDrives=true&includeItemsFromAllDrives=true&fields=files(id,name,owners(displayName,emailAddress))`);
+  const found = r.files || [];
+  if (found.length === 1) return found[0];
+  if (!found.length) throw new Error("No \"Recordings\" folder is shared with this Google account yet");
+  // more than one: let the person choose (remembered on this device)
+  const pick = await new Promise(res => {
+    $("list").innerHTML = `<p>More than one "Recordings" folder: which one has the videos?</p>` + found.map(f =>
+      `<button class="vid" data-root="${esc(f.id)}">Recordings<small>owned by ${esc((f.owners || [{}])[0].emailAddress || "?")}</small></button>`).join("");
+    $("listBox").hidden = false;
+    $("list").onclick = e => { const b = e.target.closest("[data-root]"); if (b) { $("list").onclick = null; res(b.dataset.root); } };
+  });
+  localStorage.setItem("viewer.folder", pick);
+  return found.find(f => f.id === pick);
+}
+async function loadList() {
+  root = await findRoot();
+  files = [];
+  // walk the folder (a few levels deep), all folders of a level at once
+  let level = [{id: root.id, path: []}];
+  for (let depth = 0; depth < 4 && level.length; depth++) {
+    const lists = await Promise.all(level.map(f => children(f.id)));
+    const next = [];
+    lists.forEach((items, i) => items.forEach(it => {
+      const path = level[i].path;
+      if (it.mimeType === FOLDER) { if (!HIDE_FOLDERS.test(it.name)) next.push({id: it.id, path: [...path, it.name]}); }
+      else if ((it.mimeType || "").startsWith("video/") && !HIDE_FILES.test(it.name))
+        files.push({...it, path, key: [...path, it.name].join("/"), group: path.join(" · ") || "Recordings"});
+    }));
+    level = next;
+  }
+  files.sort((a, b) => a.group.localeCompare(b.group) || a.name.localeCompare(b.name, undefined, {numeric: true}));
   listHtml();
   return files.length;
 }
-let searchTimer;
-$("search").addEventListener("input", () => { listHtml(); clearTimeout(searchTimer);
-  searchTimer = setTimeout(() => loadList($("search").value.trim()).catch(() => {}), 600); });
-$("list").addEventListener("click", e => { const b = e.target.closest(".vid"); if (b) openVideo(b.dataset.id); });
+function vidHtml(f) {
+  const h = mine(f), m = f.videoMediaMetadata || {};
+  const st = h.watched ? `<span class="st">✓ Watched ${esc((h.last || "").slice(0, 10))}</span>` :
+             h.position > 5 ? `<span class="st">Stopped at ${clock(h.position)}</span>` : "";
+  return `<button class="vid" data-id="${esc(f.id)}">${esc(title(f.name))}<small>` +
+         [m.durationMillis ? clock(m.durationMillis / 1000) : "", m.height ? m.height + "p" : "", st].filter(Boolean).join(" · ") +
+         `</small></button>`;
+}
+function listHtml() {
+  const q = $("search").value.trim().toLowerCase();
+  const shown = files.filter(f => !q || (f.name + " " + f.group).toLowerCase().includes(q));
+  const groups = new Map();
+  shown.forEach(f => { if (!groups.has(f.group)) groups.set(f.group, []); groups.get(f.group).push(f); });
+  $("list").innerHTML = [...groups].map(([g, vids]) => {
+    const w = vids.filter(f => mine(f).watched).length;
+    const all = files.filter(f => f.group === g).length;
+    return `<details class="grp" data-g="${esc(g)}" ${q || openGroups.has(g) ? "open" : ""}><summary><span>${esc(g)}</span>` +
+      `<small>${all} video${all === 1 ? "" : "s"} · ${w === all && all ? `<span class="st">✓ All watched by you</span>` : `${w} watched by you`}</small></summary>` +
+      vids.map(vidHtml).join("") + `</details>`;
+  }).join("") || `<p class="muted">No videos found.</p>`;
+}
+$("search").addEventListener("input", listHtml);
+$("list").addEventListener("click", e => { const b = e.target.closest(".vid[data-id]"); if (b) openVideo(b.dataset.id); });
+$("list").addEventListener("toggle", e => {
+  const d = e.target; if (!d.dataset || d.dataset.g === undefined || $("search").value) return;
+  d.open ? openGroups.add(d.dataset.g) : openGroups.delete(d.dataset.g);
+  localStorage.setItem("viewer.open", JSON.stringify([...openGroups]));
+}, true);
 
 // ---- the player ----
 const v = $("v");
 let cur = null, lastSaved = -1, seekStart = null;
 function stateText() {
-  const h = mine(cur.id);
+  const h = mine(cur);
   $("state").textContent = h.watched ? `✓ Watched ${(h.last || "").slice(0, 10)}` : "Not watched yet";
   $("markBtn").textContent = h.watched ? "Mark as not watched" : "Mark as watched";
 }
 function openVideo(id) {
   cur = files.find(f => f.id === id);
   $("listBox").hidden = true; $("player").hidden = false;
-  $("ptitle").textContent = cur.name;
+  $("ptitle").textContent = title(cur.name);
+  $("psub").textContent = cur.group;
   history.pushState({video: id}, "", "#" + id);
-  const h = mine(id);
+  const h = mine(cur);
   $("resume").hidden = !(h.position > 5 && !h.watched);
   $("resumeGo").textContent = "Continue from " + clock(h.position);
   check("c-play", null, "Play a video: loading…"); check("c-seek", null, "Jump ahead in it (drag the bar)");
@@ -241,14 +304,14 @@ function closeVideo() {
 }
 $("back").onclick = () => history.back();
 addEventListener("popstate", () => { if (cur) closeVideo(); });
-$("resumeGo").onclick = () => { v.currentTime = mine(cur.id).position; $("resume").hidden = true; v.play(); };
+$("resumeGo").onclick = () => { v.currentTime = mine(cur).position; $("resume").hidden = true; v.play(); };
 $("resumeNo").onclick = () => { v.currentTime = 0; $("resume").hidden = true; v.play(); };
 $("speeds").innerHTML = [1, 1.25, 1.5, 1.75, 2].map(s => `<button data-s="${s}">${s}×</button>`).join(" ");
 const showSpeed = () => document.querySelectorAll("#speeds button").forEach(b => b.classList.toggle("on", +b.dataset.s === v.playbackRate));
 $("speeds").onclick = e => { const s = e.target.dataset.s; if (!s) return; v.playbackRate = +s; localStorage.setItem("viewer.speed", s); showSpeed(); };
 v.addEventListener("ratechange", showSpeed);
 $("markBtn").onclick = async () => {
-  const h = hist.videos[cur.id] = {...mine(cur.id)};
+  const h = hist.videos[cur.key] = {...mine(cur), id: cur.id};
   h.watched = !h.watched; h.last = new Date().toISOString();
   if (h.watched) h.position = 0;
   stateText();
@@ -275,7 +338,7 @@ v.addEventListener("seeked", () => {
 async function savePosition(leaving) {
   if (!cur || !v.duration || !isFinite(v.duration)) return;
   const pos = v.currentTime, dur = v.duration;
-  const h = hist.videos[cur.id] = {...mine(cur.id), name: cur.name, duration: Math.round(dur), last: new Date().toISOString()};
+  const h = hist.videos[cur.key] = {...mine(cur), id: cur.id, name: cur.name, duration: Math.round(dur), last: new Date().toISOString()};
   if (v.ended || pos >= dur * 0.9) { if (!h.watched) h.watched = true; h.position = 0; }
   else h.position = Math.round(pos);
   lastSaved = pos;
@@ -302,8 +365,11 @@ async function afterSignIn() {
   try { await loadHistory(); check("c-hist", true, histId ? `Watch history read (${Object.keys(hist.videos).length} videos)`
                                                           : "No watch history yet: it's made when you first watch"); }
   catch (e) { check("c-hist", false, "Watch history: " + e.message); }
-  try { const n = await loadList(); check("c-list", n > 0, n ? `Found ${n} video files on Google Drive (newest first)` : "No video files found on Google Drive"); }
-  catch (e) { check("c-list", false, "Find videos: " + e.message); }
+  try {
+    const n = await loadList(), groups = new Set(files.map(f => f.group)).size;
+    const owner = (root.owners || [{}])[0];
+    check("c-list", n > 0, `Recordings folder of ${owner.emailAddress || owner.displayName || "?"}: ${n} videos in ${groups} collection${groups === 1 ? "" : "s"}`);
+  } catch (e) { check("c-list", false, "Find the Recordings folder: " + e.message); }
   $("listBox").hidden = false;
 }
 $("signInBtn").onclick = async () => {
