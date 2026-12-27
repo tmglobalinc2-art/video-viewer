@@ -40,7 +40,7 @@
 <body>
 <header>
   <h1>Video Viewer <span class="muted">· phone test</span></h1>
-  <span class="who" id="who"></span> <button class="link" id="signOut" hidden>Sign out</button>
+  <span class="who" id="who"></span> <button class="link" id="signOut" hidden>Sign out / switch account</button>
 </header>
 <main>
   <div id="banner" hidden></div>
@@ -294,8 +294,8 @@ async function afterSignIn() {
   try {
     const me = await api("/drive/v3/about?fields=user(displayName,emailAddress)");
     localStorage.setItem("viewer.email", me.user.emailAddress);
-    $("who").textContent = me.user.displayName || me.user.emailAddress;
-    check("c-sign", true, "Signed in as " + (me.user.displayName || me.user.emailAddress));
+    $("who").textContent = me.user.emailAddress;
+    check("c-sign", true, `Signed in as ${me.user.displayName || ""} (${me.user.emailAddress}): showing this account's Google Drive`);
   } catch (e) { check("c-sign", false, "Sign in: " + e.message); return; }
   try { await startHelper(); check("c-sw", true, "Video helper ready"); }
   catch (e) { check("c-sw", false, "Video helper: " + e.message); }
@@ -308,7 +308,8 @@ async function afterSignIn() {
 }
 $("signInBtn").onclick = async () => {
   $("signMsg").textContent = "";
-  try { await signIn(localStorage.getItem("viewer.email") ? "" : "consent"); await afterSignIn(); }
+  // After Sign out (or the first time): let the person choose which Google account, never pick one silently
+  try { await signIn(localStorage.getItem("viewer.email") ? "" : "select_account consent"); await afterSignIn(); }
   catch (e) { $("signMsg").textContent = e.message; }
 };
 $("signOut").onclick = () => {
