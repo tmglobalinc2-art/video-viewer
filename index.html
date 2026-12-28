@@ -77,6 +77,7 @@
     <div id="c-play" class="wait">… Play a video (tap one below)</div>
     <div id="c-seek" class="wait">… Jump ahead in it</div>
     <div id="c-save" class="wait">… Save where you stopped</div>
+    <pre id="diag" hidden style="white-space:pre-wrap;font-size:12px;color:#ddd;margin:8px 0 0"></pre>
   </div>
 
   <section id="listBox" hidden>
@@ -427,6 +428,7 @@ v.addEventListener("error", () => {
   if (way === "direct" && fresh() && token !== directToken && !retried) { retried = true; load("direct", at); return; }
   check("c-play", false, code === 4 ? "This video couldn't be loaded on this device (its format, or Google Drive refused it)"
                                     : `The video stopped loading (error ${code})`);
+  if (TESTING) diagnose(cur, code, v.error && v.error.message);
 });
 v.addEventListener("seeking", () => { if (v.currentTime > 1) seekStart = v.currentTime; });
 v.addEventListener("seeked", () => {
@@ -451,6 +453,42 @@ v.addEventListener("timeupdate", () => { if (!v.paused && Math.abs(v.currentTime
 v.addEventListener("pause", () => savePosition());
 v.addEventListener("ended", () => savePosition());
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden" && cur) savePosition(true); });
+
+// ---- ?test: when a video won't load, find out which step fails (shown for a screenshot) ----
+async function diagnose(f, code, msg) {
+  const out = [], line = t => { out.push(t); $("diag").textContent = out.join("\n"); };
+  $("diag").hidden = false;
+  line(`DETAILS · error ${code}${msg ? " " + msg : ""} · ${navigator.userAgent.replace(/^Mozilla\/5.0 /, "")}`);
+  line(`file: ${f.mimeType || "?"} ${f.size ? (f.size / 1e6).toFixed(0) + " MB" : ""} ${(f.videoMediaMetadata || {}).width || "?"}x${(f.videoMediaMetadata || {}).height || "?"}`);
+  const can = t => v.canPlayType(t) || "no";
+  line(`plays: h264+aac=${can('video/mp4; codecs="avc1.640028, mp4a.40.2"')} h264=${can('video/mp4; codecs="avc1.42E01E"')} vp9=${can('video/mp4; codecs="vp09.00.10.08"')} opus=${can('video/mp4; codecs="opus"')}`);
+  const probe = async (label, url, headers) => {
+    try {
+      const r = await fetch(url, {headers: {Range: "bytes=0-1", ...headers}});
+      line(`${label}: ${r.status} ${r.headers.get("content-type") || ""} ${r.headers.get("content-range") || ""}${r.redirected ? " (redirected)" : ""}`);
+    } catch (e) { line(`${label}: failed (${e.message})`); }
+  };
+  const base = `${API}/drive/v3/files/${encodeURIComponent(f.id)}?alt=media&supportsAllDrives=true`;
+  await probe("with sign-in header", base, {Authorization: "Bearer " + token});
+  await probe("sign-in in address", base + "&access_token=" + encodeURIComponent(token), {});
+  if (navigator.serviceWorker && navigator.serviceWorker.controller) {
+    await probe("through helper", "drive-video/" + encodeURIComponent(f.id), {});
+    const seen = await new Promise(res => { const ch = new MessageChannel(); ch.port1.onmessage = e => res(e.data);
+      navigator.serviceWorker.controller.postMessage({type: "seen"}, [ch.port2]); setTimeout(() => res(null), 3000); });
+    (seen || []).forEach(x => line(`player asked helper: range ${x.range} → ${x.error || x.status + " " + (x.type || "") + " " + (x.crange || "")}${x.redirected ? " (redirected)" : ""}`));
+  } else line("helper: not running");
+  // What's inside the file: the codec names in its header (at the start, or at the end of the file)
+  try {
+    const part = async range => new Uint8Array(await (await fetch(base, {headers: {Authorization: "Bearer " + token, Range: range}})).arrayBuffer());
+    const find = bytes => ["ftyp", "moov", "moof", "avc1", "hvc1", "hev1", "vp09", "mp4a", "Opus", "opus"].filter(w => {
+      const c = [...w].map(ch => ch.charCodeAt(0));
+      for (let i = 0; i + 3 < bytes.length; i++) if (bytes[i] === c[0] && bytes[i+1] === c[1] && bytes[i+2] === c[2] && bytes[i+3] === c[3]) return true;
+      return false; });
+    const head = await part("bytes=0-1999999");
+    line(`file start has: ${find(head).join(" ") || "none of the usual names"}`);
+    if (f.size && f.size > 2e6) line(`file end has: ${find(await part(`bytes=${Math.max(0, f.size - 2000000)}-${f.size - 1}`)).join(" ") || "none"}`);
+  } catch (e) { line("file contents: couldn't read (" + e.message + ")"); }
+}
 
 // ---- start ----
 async function afterSignIn() {

@@ -3,11 +3,13 @@
 // so this helper passes each request on to Google Drive with the person's sign-in attached, piece by piece
 // (the player asks for parts of the file as you watch or jump ahead). Nothing is stored here.
 let token = null, api = "https://www.googleapis.com";
+const seen = [];  // the last few video requests, for the page's ?test details
 
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", e => e.waitUntil(self.clients.claim()));
 self.addEventListener("message", e => {
   if (e.data && e.data.type === "token") { token = e.data.token; api = e.data.api || api; }
+  if (e.data && e.data.type === "seen" && e.ports[0]) e.ports[0].postMessage(seen.slice(-4));
 });
 
 self.addEventListener("fetch", e => {
@@ -38,7 +40,16 @@ async function stream(id, e) {
     if (range) headers.Range = range;
     return fetch(`${api}/drive/v3/files/${id}?alt=media&supportsAllDrives=true`, {headers});
   };
-  let r = await go();
-  if (r.status === 401) { await askPage(e, true); r = await go(); }  // the sign-in ran out (after an hour)
+  let r;
+  try {
+    r = await go();
+    if (r.status === 401) { await askPage(e, true); r = await go(); }  // the sign-in ran out (after an hour)
+  } catch (err) {
+    seen.push({range: e.request.headers.get("Range") || "(none)", error: String(err)});
+    throw err;
+  }
+  seen.push({range: e.request.headers.get("Range") || "(none)", status: r.status,
+             type: r.headers.get("Content-Type"), crange: r.headers.get("Content-Range"), redirected: r.redirected});
+  if (seen.length > 20) seen.shift();
   return r;
 }
