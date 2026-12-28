@@ -1,4 +1,4 @@
-# Video Viewer: phone test setup
+# Video Viewer: setup
 
 The viewer is a web page that plays your recordings straight from Google Drive. It needs no computer
 running. Each person signs in with their own Google account; their watch history is a small file in their
@@ -65,6 +65,16 @@ Google account, so each has their own watch history (in their own Drive), on any
    folder named "Recordings" by itself.
 
 To stop someone's access: remove them from the Recordings folder's sharing.
+
+## Adding someone
+
+1. Share the **Recordings** folder with their Gmail (step 4 above) and add them as a **test user** (step 2.5).
+2. Send them **START-HERE.md** (how to sign in, add it to the home screen, and watch).
+
+## When something doesn't work
+
+A problem shows in plain words at the top of the page. For the step-by-step checks, open the address with
+`?test` at the end: **https://tmglobalinc2-art.github.io/video-viewer/?test**
 
 ## Sign out / remove access
 

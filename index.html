@@ -5,6 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#111111">
 <title>Video Viewer</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Videos">
 <style>
   :root { --blue:#1a73e8; --ok:#81c995; --bad:#f28b82; --muted:#aaa; }
   * { box-sizing:border-box; }
@@ -40,12 +45,17 @@
   #banner { background:#3a2a10; border:1px solid #7a5a20; border-radius:8px; padding:10px 14px; margin:0 0 12px; }
   #banner[hidden], [hidden] { display:none !important; }
   .muted { color:var(--muted); font-size:14px; }
+  .tools { display:flex; gap:8px; margin-bottom:10px; } .tools #search { margin:0; flex:1; min-width:0; }
+  #filter { background:#1b1b1b; color:#eee; border:1px solid #444; border-radius:8px; padding:0 8px; font-size:15px; }
+  #cont h2, #list h2 { font-size:15px; color:var(--muted); font-weight:600; margin:4px 2px 8px; }
+  .vid .grpname { display:block; color:var(--muted); font-size:12px; margin-bottom:2px; }
+  #signin .alt { margin-top:14px; }
 </style>
 <script src="config.js"></script>
 </head>
 <body>
 <header>
-  <h1>Video Viewer <span class="muted">· test 3</span></h1>
+  <h1>Video Viewer</h1>
   <span class="who" id="who"></span> <button class="link" id="signOut" hidden>Sign out / switch account</button>
 </header>
 <main>
@@ -54,8 +64,10 @@
   <section id="signin">
     <p>Sign in with your own Google account. The Recordings folder must be shared with it.</p>
     <button class="big" id="signInBtn">Sign in with Google</button>
+    <p class="alt" id="altBox" hidden><button class="link" id="otherAcct">Use another Google account</button></p>
     <p class="muted" id="signMsg"></p>
   </section>
+  <p class="muted" id="loading" hidden>Loading your videos…</p>
 
   <div id="checks" hidden><b>Test checks</b>
     <div id="c-sign" class="wait">… Sign in</div>
@@ -68,7 +80,14 @@
   </div>
 
   <section id="listBox" hidden>
-    <input id="search" type="search" placeholder="Search titles and collections…" aria-label="Search videos">
+    <div class="tools">
+      <input id="search" type="search" placeholder="Search…" aria-label="Search titles and collections">
+      <select id="filter" aria-label="Show">
+        <option value="">All videos</option><option value="not">Not watched</option>
+        <option value="started">Started</option><option value="watched">Watched</option>
+      </select>
+    </div>
+    <div id="cont" hidden></div>
     <div id="list"></div>
   </section>
 
@@ -91,8 +110,16 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const clock = s => { s = Math.floor(s || 0); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60;
                      return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0"); };
-const check = (id, ok, text) => { const e = $(id); e.className = ok === null ? "wait" : ok ? "ok" : "bad";
-                                  e.textContent = (ok === null ? "… " : ok ? "✓ " : "✗ ") + text; };
+// The step-by-step checks show only with ?test after the address; a problem is always shown in plain words
+const TESTING = new URLSearchParams(location.search).has("test");
+const problems = {};
+function check(id, ok, text) {
+  const e = $(id); e.className = ok === null ? "wait" : ok ? "ok" : "bad";
+  e.textContent = (ok === null ? "… " : ok ? "✓ " : "✗ ") + text;
+  if (ok === false) problems[id] = text; else delete problems[id];
+  const msgs = Object.values(problems);
+  if (!$("banner").dataset.signin) { $("banner").hidden = !msgs.length; $("banner").textContent = msgs.join(" · "); }
+}
 
 // ---- Google sign-in ----
 let token = null, tokenUntil = 0, tokenClient = null, waiting = null;
@@ -109,7 +136,8 @@ async function signIn(prompt) {
   if (!tokenClient) tokenClient = google.accounts.oauth2.initTokenClient({
     client_id: C.CLIENT_ID, scope: SCOPES,
     callback: r => { if (r.error) waiting.rej(new Error(r.error_description || r.error));
-                     else { token = r.access_token; tokenUntil = Date.now() + (r.expires_in - 120) * 1000; waiting.res(); } },
+                     else { token = r.access_token; tokenUntil = Date.now() + (r.expires_in - 120) * 1000;
+                            localStorage.setItem("viewer.token", JSON.stringify({token, until: tokenUntil})); waiting.res(); } },
     error_callback: e => waiting.rej(new Error(e.type === "popup_closed" ? "The sign-in window was closed" : (e.message || e.type))),
   });
   await new Promise((res, rej) => { waiting = {res, rej};
@@ -119,9 +147,18 @@ async function signIn(prompt) {
 const fresh = () => token && Date.now() < tokenUntil;
 function signInRanOut() {
   $("banner").innerHTML = `Your Google sign-in ran out (it lasts an hour). <button class="link" id="again">Tap here to continue</button>`;
-  $("banner").hidden = false;
-  $("again").onclick = async () => { try { await signIn(""); $("banner").hidden = true; } catch (e) { alert(e.message); } };
+  $("banner").hidden = false; $("banner").dataset.signin = "1";
+  $("again").onclick = async () => {
+    try { await signIn(""); delete $("banner").dataset.signin; $("banner").hidden = true; } catch (e) { alert(e.message); }
+  };
 }
+// Google's sign-in lasts an hour. Renew it on a tap shortly before it runs out (a tap is needed for Google's window)
+let renewing = false;
+document.addEventListener("click", async () => {
+  if (renewing || !token || !localStorage.getItem("viewer.email") || tokenUntil - Date.now() > 5 * 60000) return;
+  renewing = true;
+  try { await signIn(""); } catch (e) {} finally { renewing = false; }
+}, true);
 
 async function api(path, opts = {}) {
   if (!fresh()) { signInRanOut(); throw new Error("Sign in again"); }
@@ -267,18 +304,25 @@ function useLists(lists) {
   files = out;
   listed = {sites: lists.length, missing};
 }
-function vidHtml(f) {
+function vidHtml(f, withGroup) {
   const h = mine(f), m = f.videoMediaMetadata || {};
   const st = h.watched ? `<span class="st">✓ Watched ${esc((h.last || "").slice(0, 10))}</span>` :
              h.position > 5 ? `<span class="st">Stopped at ${clock(h.position)}</span>` : "";
   const isNew = f.verified && !h.watched && !(h.position > 5) && Date.now() - new Date(f.verified) < 14 * 864e5;
-  return `<button class="vid" data-id="${esc(f.id)}">${isNew ? `<span class="new">NEW</span> ` : ""}${esc(f.title || title(f.name))}<small>` +
+  return `<button class="vid" data-id="${esc(f.id)}">${withGroup ? `<span class="grpname">${esc(f.group)}</span>` : ""}` +
+         `${isNew ? `<span class="new">NEW</span> ` : ""}${esc(f.title || title(f.name))}<small>` +
          [f.seconds ? clock(f.seconds) : m.durationMillis ? clock(m.durationMillis / 1000) : "", m.height ? m.height + "p" : "", st].filter(Boolean).join(" · ") +
          `</small></button>`;
 }
+const started = f => mine(f).position > 5 && !mine(f).watched;
+const FILTERS = {"": () => true, not: f => !mine(f).watched, started, watched: f => !!mine(f).watched};
 function listHtml() {
-  const q = $("search").value.trim().toLowerCase();
-  const shown = files.filter(f => !q || (f.name + " " + f.group).toLowerCase().includes(q));
+  const q = $("search").value.trim().toLowerCase(), flt = $("filter").value;
+  const shown = files.filter(f => (!q || ((f.title || f.name) + " " + f.group).toLowerCase().includes(q)) && FILTERS[flt](f));
+  // "Continue watching": what you started, most recent first
+  const cont = q || flt ? [] : files.filter(started).sort((a, b) => (mine(b).last || "").localeCompare(mine(a).last || "")).slice(0, 5);
+  $("cont").hidden = !cont.length;
+  $("cont").innerHTML = `<h2>Continue watching</h2>` + cont.map(f => vidHtml(f, true)).join("");
   const groups = new Map();
   shown.forEach(f => { if (!groups.has(f.group)) groups.set(f.group, []); groups.get(f.group).push(f); });
   $("list").innerHTML = [...groups].map(([g, vids]) => {
@@ -286,11 +330,14 @@ function listHtml() {
     const all = files.filter(f => f.group === g).length;
     return `<details class="grp" data-g="${esc(g)}" ${q || openGroups.has(g) ? "open" : ""}><summary><span>${esc(g)}</span>` +
       `<small>${all} video${all === 1 ? "" : "s"} · ${w === all && all ? `<span class="st">✓ All watched by you</span>` : `${w} watched by you`}</small></summary>` +
-      vids.map(vidHtml).join("") + `</details>`;
-  }).join("") || `<p class="muted">No videos found.</p>`;
+      vids.map(f => vidHtml(f)).join("") + `</details>`;
+  }).join("") || `<p class="muted">${flt ? "No videos like that." : "No videos found."}</p>`;
+  if (cont.length && groups.size) $("list").insertAdjacentHTML("afterbegin", `<h2>All videos</h2>`);
 }
 $("search").addEventListener("input", listHtml);
-$("list").addEventListener("click", e => { const b = e.target.closest(".vid[data-id]"); if (b) openVideo(b.dataset.id); });
+$("filter").value = localStorage.getItem("viewer.filter") || "";
+$("filter").addEventListener("change", () => { localStorage.setItem("viewer.filter", $("filter").value); listHtml(); });
+$("listBox").addEventListener("click", e => { const b = e.target.closest(".vid[data-id]"); if (b) openVideo(b.dataset.id); });
 // Remember which collections the person opened (at the tap: the browser's own "opened" news can come after a redraw)
 $("list").addEventListener("click", e => {
   const sum = e.target.closest("details.grp > summary"); if (!sum) return;
@@ -379,13 +426,13 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
 
 // ---- start ----
 async function afterSignIn() {
-  $("signin").hidden = true; $("checks").hidden = false; $("signOut").hidden = false;
+  $("signin").hidden = true; $("checks").hidden = !TESTING; $("signOut").hidden = false; $("loading").hidden = false;
   try {
     const me = await api("/drive/v3/about?fields=user(displayName,emailAddress)");
     localStorage.setItem("viewer.email", me.user.emailAddress);
     $("who").textContent = me.user.emailAddress;
     check("c-sign", true, `Signed in as ${me.user.displayName || ""} (${me.user.emailAddress}): showing this account's Google Drive`);
-  } catch (e) { check("c-sign", false, "Sign in: " + e.message); return; }
+  } catch (e) { check("c-sign", false, "Couldn't sign in: " + e.message); $("loading").hidden = true; $("signin").hidden = false; return; }
   try { await startHelper(); check("c-sw", true, "Video helper ready"); }
   catch (e) { check("c-sw", false, "Video helper: " + e.message); }
   try { await loadHistory(); check("c-hist", true, histId ? `Watch history read (${Object.keys(hist.videos).length} videos)`
@@ -398,19 +445,33 @@ async function afterSignIn() {
     if (listed) check("c-list", n > 0, `Recordings folder of ${who}: ${n} verified videos in ${groups} collection${groups === 1 ? "" : "s"}` +
                       (listed.missing ? ` (${listed.missing} more verified, not on Google Drive yet)` : ""));
     else check("c-list", n > 0, `Recordings folder of ${who}: no verified list yet, so showing every recording (${n} videos in ${groups} collections)`);
-  } catch (e) { check("c-list", false, "Find the Recordings folder: " + e.message); }
+  } catch (e) { check("c-list", false, "Couldn't find the shared Recordings folder: " + e.message); }
+  $("loading").hidden = true;
   $("listBox").hidden = false;
 }
-$("signInBtn").onclick = async () => {
+async function signInAndGo(prompt) {
   $("signMsg").textContent = "";
-  // After Sign out (or the first time): let the person choose which Google account, never pick one silently
-  try { await signIn(localStorage.getItem("viewer.email") ? "" : "select_account consent"); await afterSignIn(); }
-  catch (e) { $("signMsg").textContent = e.message; }
-};
+  try { await signIn(prompt); await afterSignIn(); } catch (e) { $("signMsg").textContent = e.message; }
+}
+// After Sign out (or the first time): let the person choose which Google account, never pick one silently
+$("signInBtn").onclick = () => signInAndGo(localStorage.getItem("viewer.email") ? "" : "select_account consent");
+$("otherAcct").onclick = () => { localStorage.removeItem("viewer.email"); signInAndGo("select_account consent"); };
 $("signOut").onclick = () => {
   if (token && window.google) google.accounts.oauth2.revoke(token, () => {});
-  token = null; localStorage.removeItem("viewer.email"); location.replace(location.pathname);
+  token = null; ["viewer.email", "viewer.token", "viewer.folder"].forEach(k => localStorage.removeItem(k));
+  location.replace(location.pathname + location.search);
 };
+// Coming back: still signed in (within the hour) goes straight to the videos; later, one tap on "Continue as …"
+(() => {
+  const email = localStorage.getItem("viewer.email");
+  if (!email) return;
+  try {
+    const saved = JSON.parse(localStorage.getItem("viewer.token") || "null");
+    if (saved && Date.now() < saved.until) { token = saved.token; tokenUntil = saved.until; afterSignIn(); return; }
+  } catch (e) {}
+  $("signInBtn").textContent = "Continue as " + email;
+  $("altBox").hidden = false;
+})();
 if (!C.CLIENT_ID || C.CLIENT_ID.startsWith("PASTE")) {
   $("signInBtn").disabled = true;
   $("signMsg").textContent = "Not set up yet: the Google client ID goes in config.js (see SETUP.md).";
