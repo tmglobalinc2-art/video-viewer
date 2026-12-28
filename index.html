@@ -366,7 +366,7 @@ function openVideo(id) {
   check("c-play", null, "Play a video: loading…"); check("c-seek", null, "Jump ahead in it (drag the bar)");
   check("c-save", null, "Save where you stopped (watch for a few seconds, or pause)");
   lastSaved = -1; seekStart = null;
-  v.src = "drive-video/" + encodeURIComponent(id);
+  setSource(0);
   v.playbackRate = parseFloat(localStorage.getItem("viewer.speed") || "1");
   stateText();
 }
@@ -391,13 +391,41 @@ $("markBtn").onclick = async () => {
   try { await saveHistory(); } catch (e) { alert(e.message); }
 };
 
+// Two ways to load a video from Google Drive:
+//  "helper": through the page's video helper (service worker), which adds the sign-in to each request;
+//  "direct": straight from Google Drive with the sign-in in the address (for browsers where the helper can't
+//            stand in for the video player, e.g. some iPhone in-app browsers). Its sign-in lasts an hour.
+// The helper is tried first; if the video won't load that way, direct, and this device remembers what worked.
+let way = "helper", directToken = null, retried = false, fellBack = false;
+const directUrl = () => `${API}/drive/v3/files/${encodeURIComponent(cur.id)}?alt=media&supportsAllDrives=true` +
+                        `&access_token=${encodeURIComponent(token)}`;
+function setSource(at) {
+  const helperOk = navigator.serviceWorker && navigator.serviceWorker.controller;
+  way = localStorage.getItem("viewer.way") === "direct" || !helperOk ? "direct" : "helper";
+  retried = false; fellBack = false;
+  load(way, at);
+}
+function load(how, at) {
+  way = how;
+  if (how === "direct") directToken = token;
+  v.src = how === "direct" ? directUrl() : "drive-video/" + encodeURIComponent(cur.id);
+  if (at) v.addEventListener("loadedmetadata", () => { v.currentTime = at; }, {once: true});
+}
 v.addEventListener("loadedmetadata", () => {
-  check("c-play", true, `This device plays it: ${v.videoWidth}×${v.videoHeight}, ${clock(v.duration)}`);
+  check("c-play", true, `This device plays it: ${v.videoWidth}×${v.videoHeight}, ${clock(v.duration)}` +
+                        (way === "direct" ? " (straight from Google Drive)" : ""));
+  if (fellBack) localStorage.setItem("viewer.way", "direct");  // the helper didn't work on this device: go straight next time
+  retried = false;
   showSpeed();
 });
 v.addEventListener("error", () => {
-  const code = v.error ? v.error.code : 0;
-  check("c-play", false, code === 4 ? "This device can't play this file's format (or Drive refused it)"
+  if (!cur) return;
+  const at = v.currentTime || 0, code = v.error ? v.error.code : 0;
+  // The helper didn't work here: try straight from Google Drive
+  if (way === "helper") { fellBack = true; load("direct", at); return; }
+  // Straight from Drive, and the sign-in was renewed since it started (they last an hour): carry on with the new one
+  if (way === "direct" && fresh() && token !== directToken && !retried) { retried = true; load("direct", at); return; }
+  check("c-play", false, code === 4 ? "This video couldn't be loaded on this device (its format, or Google Drive refused it)"
                                     : `The video stopped loading (error ${code})`);
 });
 v.addEventListener("seeking", () => { if (v.currentTime > 1) seekStart = v.currentTime; });
@@ -433,8 +461,9 @@ async function afterSignIn() {
     $("who").textContent = me.user.emailAddress;
     check("c-sign", true, `Signed in as ${me.user.displayName || ""} (${me.user.emailAddress}): showing this account's Google Drive`);
   } catch (e) { check("c-sign", false, "Couldn't sign in: " + e.message); $("loading").hidden = true; $("signin").hidden = false; return; }
-  try { await startHelper(); check("c-sw", true, "Video helper ready"); }
-  catch (e) { check("c-sw", false, "Video helper: " + e.message); }
+  try { await Promise.race([startHelper(), new Promise((_, rej) => setTimeout(() => rej(new Error("it didn't start")), 8000))]);
+        check("c-sw", true, "Video helper ready"); }
+  catch (e) { check("c-sw", true, "No video helper in this browser (" + e.message + "): videos load straight from Google Drive"); }
   try { await loadHistory(); check("c-hist", true, histId ? `Watch history read (${Object.keys(hist.videos).length} videos)`
                                                           : "No watch history yet: it's made when you first watch"); }
   catch (e) { check("c-hist", false, "Watch history: " + e.message); }
