@@ -26,6 +26,8 @@
   details.grp > summary { padding:12px; cursor:pointer; display:flex; flex-wrap:wrap; gap:4px 10px; align-items:baseline; font-weight:600; }
   details.grp > summary small { color:var(--muted); font-weight:400; font-size:13px; }
   details.grp > summary small .st { color:var(--ok); }
+  .star { color:#f2a900; }
+  #favBtn.favon { color:#f2a900; border-color:#f2a900; }
   .new { background:#1a73e8; color:#fff; font-size:11px; font-weight:700; border-radius:4px; padding:1px 5px; vertical-align:2px; }
   details.grp .vid { margin:0 8px 8px; width:calc(100% - 16px); }
   #search { width:100%; padding:12px; font-size:16px; border-radius:8px; border:1px solid #444; background:#1b1b1b; color:#eee; margin-bottom:10px; }
@@ -85,7 +87,7 @@
       <input id="search" type="search" placeholder="Search…" aria-label="Search titles and collections">
       <select id="filter" aria-label="Show">
         <option value="">All videos</option><option value="not">Not watched</option>
-        <option value="started">Started</option><option value="watched">Watched</option>
+        <option value="started">Started</option><option value="watched">Watched</option><option value="fav">★ Favorites</option>
       </select>
     </div>
     <div id="cont" hidden></div>
@@ -98,7 +100,7 @@
     <div id="resume" hidden><button id="resumeGo"></button><button id="resumeNo">Start from the beginning</button></div>
     <video id="v" controls playsinline preload="metadata"></video>
     <div class="bar">Speed: <span id="speeds"></span><span style="flex:1"></span>
-      <span id="state" class="muted"></span><button id="markBtn"></button></div>
+      <span id="state" class="muted"></span><button id="favBtn"></button><button id="markBtn"></button></div>
   </section>
 </main>
 
@@ -311,12 +313,12 @@ function vidHtml(f, withGroup) {
              h.position > 5 ? `<span class="st">Stopped at ${clock(h.position)}</span>` : "";
   const isNew = f.verified && !h.watched && !(h.position > 5) && Date.now() - new Date(f.verified) < 14 * 864e5;
   return `<button class="vid" data-id="${esc(f.id)}">${withGroup ? `<span class="grpname">${esc(f.group)}</span>` : ""}` +
-         `${isNew ? `<span class="new">NEW</span> ` : ""}${esc(f.title || title(f.name))}<small>` +
+         `${h.fav ? `<span class="star" title="A favorite">★</span> ` : ""}${isNew ? `<span class="new">NEW</span> ` : ""}${esc(f.title || title(f.name))}<small>` +
          [f.seconds ? clock(f.seconds) : m.durationMillis ? clock(m.durationMillis / 1000) : "", m.height ? m.height + "p" : "", st].filter(Boolean).join(" · ") +
          `</small></button>`;
 }
 const started = f => mine(f).position > 5 && !mine(f).watched;
-const FILTERS = {"": () => true, not: f => !mine(f).watched, started, watched: f => !!mine(f).watched};
+const FILTERS = {"": () => true, not: f => !mine(f).watched, started, watched: f => !!mine(f).watched, fav: f => !!mine(f).fav};
 function listHtml() {
   const q = $("search").value.trim().toLowerCase(), flt = $("filter").value;
   const shown = files.filter(f => (!q || ((f.title || f.name) + " " + f.group).toLowerCase().includes(q)) && FILTERS[flt](f));
@@ -354,6 +356,9 @@ function stateText() {
   const h = mine(cur);
   $("state").textContent = h.watched ? `✓ Watched ${(h.last || "").slice(0, 10)}` : "Not watched yet";
   $("markBtn").textContent = h.watched ? "Mark as not watched" : "Mark as watched";
+  $("favBtn").textContent = h.fav ? "★ Favorite" : "☆ Favorite";
+  $("favBtn").className = h.fav ? "favon" : "";
+  $("favBtn").title = h.fav ? "One of your favorites: tap to remove" : "Add to your favorites";
 }
 function openVideo(id) {
   cur = files.find(f => f.id === id);
@@ -384,6 +389,13 @@ $("speeds").innerHTML = [1, 1.25, 1.5, 1.75, 2].map(s => `<button data-s="${s}">
 const showSpeed = () => document.querySelectorAll("#speeds button").forEach(b => b.classList.toggle("on", +b.dataset.s === v.playbackRate));
 $("speeds").onclick = e => { const s = e.target.dataset.s; if (!s) return; v.playbackRate = +s; localStorage.setItem("viewer.speed", s); showSpeed(); };
 v.addEventListener("ratechange", showSpeed);
+$("favBtn").onclick = async () => {
+  const h = hist.videos[cur.key] = {...mine(cur), id: cur.id};
+  h.fav = !h.fav;
+  if (!h.fav) delete h.fav;
+  stateText();
+  try { await saveHistory(); } catch (e) { alert(e.message); }
+};
 $("markBtn").onclick = async () => {
   const h = hist.videos[cur.key] = {...mine(cur), id: cur.id};
   h.watched = !h.watched; h.last = new Date().toISOString();
@@ -392,6 +404,21 @@ $("markBtn").onclick = async () => {
   try { await saveHistory(); } catch (e) { alert(e.message); }
 };
 
+
+// Keyboard: space plays or pauses, ← and → jump back or ahead 5 seconds (also when the video isn't selected)
+document.addEventListener("keydown", e => {
+  if ($("player").hidden || e.ctrlKey || e.altKey || e.metaKey) return;
+  const t = e.target;
+  if (t.closest && t.closest("input, textarea, select, [contenteditable]")) return;
+  if (e.key === " " || e.code === "Space") {
+    e.preventDefault(); e.stopPropagation();
+    if (!e.repeat) v.paused ? v.play() : v.pause();
+  } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+    e.preventDefault(); e.stopPropagation();
+    const to = v.currentTime + (e.key === "ArrowRight" ? 5 : -5);
+    v.currentTime = Math.max(0, isFinite(v.duration) ? Math.min(to, v.duration) : to);
+  }
+}, true);
 // Two ways to load a video from Google Drive:
 //  "helper": through the page's video helper (service worker), which adds the sign-in to each request;
 //  "direct": straight from Google Drive with the sign-in in the address (for browsers where the helper can't
