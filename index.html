@@ -409,7 +409,7 @@ function setSource(at) {
 function load(how, at) {
   way = how;
   if (how === "direct") directToken = token;
-  v.src = how === "direct" ? directUrl() : "drive-video/" + encodeURIComponent(cur.id);
+  v.src = how === "direct" ? directUrl() : "drive-video/" + encodeURIComponent(cur.id) + (cur.size ? "?size=" + cur.size : "");
   if (at) v.addEventListener("loadedmetadata", () => { v.currentTime = at; }, {once: true});
 }
 v.addEventListener("loadedmetadata", () => {
@@ -472,7 +472,7 @@ async function diagnose(f, code, msg) {
   await probe("with sign-in header", base, {Authorization: "Bearer " + token});
   await probe("sign-in in address", base + "&access_token=" + encodeURIComponent(token), {});
   if (navigator.serviceWorker && navigator.serviceWorker.controller) {
-    await probe("through helper", "drive-video/" + encodeURIComponent(f.id), {});
+    await probe("through helper", "drive-video/" + encodeURIComponent(f.id) + (f.size ? "?size=" + f.size : ""), {});
     const seen = await new Promise(res => { const ch = new MessageChannel(); ch.port1.onmessage = e => res(e.data);
       navigator.serviceWorker.controller.postMessage({type: "seen"}, [ch.port2]); setTimeout(() => res(null), 3000); });
     (seen || []).forEach(x => line(`player asked helper: range ${x.range} → ${x.error || x.status + " " + (x.type || "") + " " + (x.crange || "")}${x.redirected ? " (redirected)" : ""}`));
