@@ -43,6 +43,7 @@
   #resumeGo { background:var(--blue); color:#fff; font-weight:600; } #resumeNo { background:#333; color:#eee; }
   .bar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:10px 0; font-size:14px; }
   .bar button { background:#2a2a2a; color:#eee; border:1px solid #444; border-radius:6px; padding:8px 10px; font-size:14px; cursor:pointer; }
+  .bar.jump button { font-size:16px; padding:8px 16px; }
   .bar button.on { background:var(--blue); border-color:var(--blue); }
   #banner { background:#3a2a10; border:1px solid #7a5a20; border-radius:8px; padding:10px 14px; margin:0 0 12px; }
   #banner[hidden], [hidden] { display:none !important; }
@@ -99,6 +100,7 @@
     <div id="ptitle"></div><div class="muted" id="psub"></div>
     <div id="resume" hidden><button id="resumeGo"></button><button id="resumeNo">Start from the beginning</button></div>
     <video id="v" controls playsinline preload="metadata"></video>
+    <div class="bar jump"><button data-jump="-10" title="Back 10 seconds">⟲ 10 s</button><button data-jump="30" title="Ahead 30 seconds">30 s ⟳</button></div>
     <div class="bar">Speed: <span id="speeds"></span><span style="flex:1"></span>
       <span id="state" class="muted"></span><button id="favBtn"></button><button id="markBtn"></button></div>
   </section>
@@ -419,6 +421,12 @@ document.addEventListener("keydown", e => {
     v.currentTime = Math.max(0, isFinite(v.duration) ? Math.min(to, v.duration) : to);
   }
 }, true);
+
+// ⟲ 10 s and 30 s ⟳ buttons
+document.querySelectorAll("[data-jump]").forEach(b => b.addEventListener("click", () => {
+  const to = v.currentTime + +b.dataset.jump;
+  v.currentTime = Math.max(0, isFinite(v.duration) ? Math.min(to, v.duration) : to);
+}));
 // Two ways to load a video from Google Drive:
 //  "helper": through the page's video helper (service worker), which adds the sign-in to each request;
 //  "direct": straight from Google Drive with the sign-in in the address (for browsers where the helper can't
